@@ -30,6 +30,7 @@ struct TranscriptRecord {
 
 final class Store {
     static let shared = Store()
+    static var selfTestDirectory: URL?
 
     private var db: OpaquePointer?
     private let dir: URL
@@ -39,6 +40,7 @@ final class Store {
     private static let TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     static func appSupportDir() -> URL {
+        if let selfTestDirectory { return selfTestDirectory }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("com.ushakov.voica", isDirectory: true)
     }

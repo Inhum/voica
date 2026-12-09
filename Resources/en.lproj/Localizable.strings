@@ -113,7 +113,9 @@
 "settings.output.label" = "Output:";
 "settings.output.insert" = "Insert into field";
 "settings.output.window" = "Show window";
-"settings.output.hint" = "Insert pastes the text where your cursor is (needs Accessibility). It’s always copied to the clipboard too.";
+"settings.output.hint" = "Insert pastes at the cursor using Accessibility.";
+"settings.clipboard.keep" = "Keep dictated text on the clipboard";
+"settings.clipboard.hint" = "Turn off to restore the previous clipboard after inserting. Voica restores a snapshot, so the original app can lose its copy mode. In the result window, use Copy to put text on the clipboard.";
 "settings.rec.hud" = "Show a recording bar at the bottom of the screen";
 "settings.rec.hud.hint" = "A floating bar with a live waveform and cancel/stop buttons, so you always see recording is on. Turn it off to pulse the menu-bar icon instead.";
 "settings.rec.doubletap" = "Double-tap to start";
@@ -232,6 +234,11 @@
 
 /* Local engine HUD */
 "hud.preparingModel" = "Preparing the recognition model…";
+"hud.clipboard.notRestored" = "Couldn’t restore the previous clipboard. Dictated text is on the clipboard.";
+"hud.clipboard.writeFailed" = "Couldn’t write to the clipboard.";
+"hud.clipboard.changed" = "The clipboard changed. Automatic insertion was skipped.";
+"hud.clipboard.targetChanged" = "The active app changed. Automatic insertion was skipped.";
+"hud.clipboard.withHistory" = "%@ The dictation is available in Voica History.";
 "hud.recognizing" = "Recognizing…";
 
 /* Offline fallback notification */

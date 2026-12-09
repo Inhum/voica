@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return w
     }()
     private let prepHUD = PrepHUD()
+    private let clipboardHUD = PrepHUD()
+    private var hideClipboardHUD: DispatchWorkItem?
     private let recordingHUD = RecordingHUD()
     private var pulseTimer: Timer?
     private var lastIdleTapAt: Date?
@@ -552,17 +554,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // и модель, поэтому чистим здесь — после обоих, в единственной точке выдачи.
         let text = Prefs.fixQuotes ? Normalizer.balanceQuotes(rawText) : rawText
         state = .idle
-        Store.shared.insert(text: text, language: t.language,
-                            duration: t.duration ?? rec.duration,
-                            model: model, audioTempURL: rec.url,
-                            rawText: (raw != text) ? raw : nil)
+        let savedInHistory = Store.shared.insert(text: text, language: t.language,
+                                                 duration: t.duration ?? rec.duration,
+                                                 model: model, audioTempURL: rec.url,
+                                                 rawText: (raw != text) ? raw : nil) != nil
         try? FileManager.default.removeItem(at: rec.url)  // подчистить, если аудио не сохранялось
+        let keepInClipboard = Prefs.keepTextInClipboard
         if Prefs.outputMode == "window" {
-            resultWindow.show(Transcription(text: text, language: t.language, duration: t.duration))
+            resultWindow.show(Transcription(text: text, language: t.language, duration: t.duration),
+                              keepInClipboard: keepInClipboard)
         } else {
-            AutoInsert.insert(text)   // по умолчанию: вставить в активное поле
+            AutoInsert.shared.insert(text, keepInClipboard: keepInClipboard) { [weak self] notice in
+                self?.showClipboardNotice(notice, savedInHistory: savedInHistory)
+            }
         }
         historyWindow.refreshIfVisible()
+    }
+
+    private func showClipboardNotice(_ notice: AutoInsert.Notice, savedInHistory: Bool) {
+        let key: String
+        switch notice {
+        case .notRestored: key = "hud.clipboard.notRestored"
+        case .writeFailed: key = "hud.clipboard.writeFailed"
+        case .clipboardChanged: key = "hud.clipboard.changed"
+        case .targetChanged: key = "hud.clipboard.targetChanged"
+        }
+        let message = L(key)
+        hideClipboardHUD?.cancel()
+        clipboardHUD.hide()
+        clipboardHUD.show(savedInHistory && notice != .notRestored ? L("hud.clipboard.withHistory", message) : message,
+                          warning: true)
+        let work = DispatchWorkItem { [weak self] in self?.clipboardHUD.hide() }
+        hideClipboardHUD = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
     // MARK: - Прочие пункты меню (заглушки до следующих этапов)
@@ -650,6 +674,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         a.informativeText = message
         a.runModal()
     }
+}
+
+// Рабочий процесс снимка и диагностические режимы не запускают приложение.
+if CommandLine.arguments.dropFirst().first == ClipboardReader.workerFlag {
+    exit(ClipboardReader.runWorker(arguments: Array(CommandLine.arguments.dropFirst(2))))
+}
+
+if CommandLine.arguments.dropFirst().first == "--probe-clipboard" {
+    let arguments = Array(CommandLine.arguments.dropFirst(2))
+    let status = ClipboardProbe.run(arguments: arguments)
+    if status == 0, arguments == ["--fixtures"] {
+        exit(SelfTest.runNamedClipboardRace() ? 0 : 1)
+    }
+    exit(status)
+}
+
+if CommandLine.arguments.dropFirst().first == SelfTest.namedCopyFlag {
+    guard CommandLine.arguments.count == 3 else { exit(2) }
+    exit(SelfTest.writeNamedClipboardFixture(CommandLine.arguments[2]))
 }
 
 // Режим самотеста — без GUI.

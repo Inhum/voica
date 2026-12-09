@@ -42,6 +42,7 @@ enum KeyStore {
 
     /// Удаляет устаревшую запись из Keychain (миграция со старого хранилища).
     private static func cleanupLegacyKeychain() {
+        guard Store.selfTestDirectory == nil else { return }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "com.ushakov.voica",

@@ -1,5 +1,5 @@
 // Окно результата: показывает распознанный текст (редактируемый) и кнопку Copy.
-// Текст автоматически копируется в буфер при показе.
+// Автоматическое копирование при показе зависит от настройки диктовки.
 
 import Cocoa
 
@@ -51,7 +51,7 @@ final class ResultWindowController: NSWindowController {
         copyButton = NSButton(title: " " + L("result.copy"), target: self, action: #selector(copyText))
         copyButton.translatesAutoresizingMaskIntoConstraints = false
         copyButton.bezelStyle = .rounded
-        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
+        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: L("result.copy"))
         copyButton.imagePosition = .imageLeading
         copyButton.keyEquivalent = "c"
         copyButton.keyEquivalentModifierMask = [.command, .shift]
@@ -71,9 +71,7 @@ final class ResultWindowController: NSWindowController {
         ])
     }
 
-    /// Показать текст: кладёт в буфер, обновляет окно (одно на все результаты)
-    /// и выводит его на передний план.
-    func show(_ transcription: Transcription) {
+    func show(_ transcription: Transcription, keepInClipboard: Bool) {
         let wasVisible = window?.isVisible ?? false
 
         // Снять фокус: если поле сейчас редактируется, присваивание .string
@@ -81,9 +79,13 @@ final class ResultWindowController: NSWindowController {
         window?.makeFirstResponder(nil)
         textView.string = transcription.text
         textView.scrollToBeginningOfDocument(nil)
-        copyToPasteboard(transcription.text)
-
-        var parts: [String] = [L("result.copiedToClipboard")]
+        resetCopyIconWork?.cancel()
+        resetCopyIcon()
+        var parts: [String] = []
+        if keepInClipboard {
+            copyToPasteboard(transcription.text)
+            parts.append(L("result.copiedToClipboard"))
+        }
         if let lang = transcription.language { parts.append(L("result.language", lang)) }
         if let d = transcription.duration { parts.append(L("common.seconds", d)) }
         infoLabel.stringValue = parts.joined(separator: " · ")
@@ -106,14 +108,16 @@ final class ResultWindowController: NSWindowController {
     }
 
     private func flashCopied() {
-        copyButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+        copyButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: L("result.copied"))
         copyButton.title = " " + L("result.copied")
         resetCopyIconWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
-            self?.copyButton.title = " " + L("result.copy")
-        }
+        let work = DispatchWorkItem { [weak self] in self?.resetCopyIcon() }
         resetCopyIconWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func resetCopyIcon() {
+        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: L("result.copy"))
+        copyButton.title = " " + L("result.copy")
     }
 }

@@ -12,10 +12,12 @@ final class PrepHUD {
     private var panel: NSPanel?
 
     /// Показать HUD с текстом. Идемпотентно (повторный show не плодит панели). Главный поток.
-    func show(_ text: String) {
+    func show(_ text: String, warning: Bool = false) {
         guard panel == nil else { return }
 
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 56),
+        let label = HUDChrome.label(text, size: 13)
+        let width = max(300, label.fittingSize.width + 68)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 56),
                             styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.level = .floating
@@ -30,11 +32,19 @@ final class PrepHUD {
         blur.autoresizingMask = [.width, .height]
         panel.contentView = blur
 
-        let spinner = HUDChrome.spinner(.small)
-        spinner.startAnimation(nil)
-        let label = HUDChrome.label(text, size: 13)
+        let indicator: NSView
+        if warning {
+            let image = NSImageView()
+            image.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: nil)
+            image.contentTintColor = .white
+            indicator = image
+        } else {
+            let spinner = HUDChrome.spinner(.small)
+            spinner.startAnimation(nil)
+            indicator = spinner
+        }
 
-        let stack = NSStackView(views: [spinner, label])
+        let stack = NSStackView(views: [indicator, label])
         stack.orientation = .horizontal
         stack.spacing = 10
         stack.alignment = .centerY

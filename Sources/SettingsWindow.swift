@@ -35,6 +35,7 @@ final class SettingsWindowController: NSWindowController, NSTextViewDelegate, NS
     // Dictation
     private var modeControl: NSSegmentedControl!
     private var outputControl: NSSegmentedControl!
+    private var keepClipboardToggle: NSButton!
     private var keyPopup: NSPopUpButton!
     private var sttModelPopup: NSPopUpButton!
     private var sttLanguagePopup: NSPopUpButton!
@@ -292,6 +293,13 @@ final class SettingsWindowController: NSWindowController, NSTextViewDelegate, NS
         stack.addArrangedSubview(labeledRow(L("settings.output.label"), outputControl))
 
         stack.addArrangedSubview(makeHint(L("settings.output.hint")))
+
+        keepClipboardToggle = NSButton(checkboxWithTitle: L("settings.clipboard.keep"),
+                                       target: self, action: #selector(keepClipboardChanged))
+        let clipboardRow = NSStackView(views: [keepClipboardToggle, InfoDot(L("settings.clipboard.hint"))])
+        clipboardRow.spacing = 6
+        clipboardRow.alignment = .centerY
+        stack.addArrangedSubview(clipboardRow)
 
         recordingHUDToggle = NSButton(checkboxWithTitle: L("settings.rec.hud"),
                                       target: self, action: #selector(recordingHUDChanged))
@@ -767,6 +775,7 @@ final class SettingsWindowController: NSWindowController, NSTextViewDelegate, NS
             keyPopup.selectItem(at: idx)
         }
         outputControl.selectedSegment = (Prefs.outputMode == "window") ? 1 : 0
+        keepClipboardToggle.state = Prefs.keepTextInClipboard ? .on : .off
         selectByRepresented(sttModelPopup, Prefs.sttModel)
         selectByRepresented(sttLanguagePopup, Prefs.sttLanguage)
         recordingHUDToggle.state = Prefs.recordingHUD ? .on : .off
@@ -891,6 +900,10 @@ final class SettingsWindowController: NSWindowController, NSTextViewDelegate, NS
 
     @objc private func outputChanged() {
         Prefs.outputMode = (outputControl.selectedSegment == 1) ? "window" : "insert"
+    }
+
+    @objc private func keepClipboardChanged() {
+        Prefs.keepTextInClipboard = (keepClipboardToggle.state == .on)
     }
 
     @objc private func sttModelChanged() {

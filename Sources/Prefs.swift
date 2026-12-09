@@ -3,7 +3,8 @@
 import Foundation
 
 enum Prefs {
-    private static let d = UserDefaults.standard
+    static var selfTestDefaults: UserDefaults?
+    private static var d: UserDefaults { selfTestDefaults ?? .standard }
 
     private enum Key {
         static let retentionDays = "retentionDays"
@@ -11,6 +12,7 @@ enum Prefs {
         static let pttKeyCode    = "pttKeyCode"
         static let dictationMode = "dictationMode"   // "ptt" | "toggle"
         static let outputMode    = "outputMode"      // "insert" | "window"
+        static let keepTextInClipboard = "keepTextInClipboard"
         static let checkUpdates  = "checkUpdatesOnLaunch"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let vocabulary    = "vocabulary"
@@ -64,6 +66,11 @@ enum Prefs {
     static var outputMode: String {
         get { d.string(forKey: Key.outputMode) ?? "insert" }
         set { d.set(newValue, forKey: Key.outputMode) }
+    }
+
+    static var keepTextInClipboard: Bool {
+        get { d.object(forKey: Key.keepTextInClipboard) == nil ? true : d.bool(forKey: Key.keepTextInClipboard) }
+        set { d.set(newValue, forKey: Key.keepTextInClipboard) }
     }
 
     /// Проверять ли обновления при запуске (анонимный запрос к GitHub). По умолчанию да.
@@ -210,7 +217,7 @@ enum Prefs {
 
     /// Сброс всех настроек к значениям по умолчанию (для Delete all data).
     static func reset() {
-        [Key.retentionDays, Key.storeAudio, Key.pttKeyCode, Key.dictationMode, Key.outputMode,
+        [Key.retentionDays, Key.storeAudio, Key.pttKeyCode, Key.dictationMode, Key.outputMode, Key.keepTextInClipboard,
          Key.checkUpdates, Key.lastUpdateCheck, Key.vocabulary, Key.llmPostProcess, Key.sttEngine,
          Key.chatModel, Key.resolvedChatModel, Key.sttModel, Key.sttLanguage,
          Key.recordingHUD, Key.toggleDoubleTap, Key.stripFillers,

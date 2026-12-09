@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-09 — Restore the clipboard after dictation
+
+### Added
+- **Restore the previous clipboard after dictation.** Turn off “Keep dictated text on the
+  clipboard” in Dictation settings to restore the previous clipboard after inserting a dictation.
+  The setting is on by default. If you copy something new before restoration, your new copy takes
+  priority. If Voica cannot save the clipboard, it leaves the dictation there and tells you. With
+  this setting off, use **Copy** in the result window.
+- **Clipboard formats tested on macOS.** Plain text, formatted text, images, and Finder files
+  survived dictation and restoration. Reading a Word table can time out. After restoration, Excel
+  may paste only a cell's calculated value, even when the original clipboard
+  formats were restored byte for byte.
+
 ### Fixed
 - **A retired model no longer silently switches term correction off.** Groq does not always say
   "not found" when it retires a model: some, like `gemma2-9b-it`, answer "decommissioned" instead,

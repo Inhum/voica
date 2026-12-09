@@ -57,8 +57,12 @@ back the work on [Boosty](https://boosty.to/voica): the road to 1.0 and the
   With no model, dictation does not start — Voica says what is missing and where to fix it.
   Trade-offs: Latin words can come out as a mix of alphabets (`Dпсик` instead of `DeepSeek`) —
   that is what the vocabulary fixes, see below. The recognition hint stays cloud-only.
-- Recognized text is **inserted into the active field** by default (or shown in an editable
-  window — your choice in Settings), and always copied to the clipboard as a fallback.
+- Recognized text is **inserted into the active field** by default or shown in an editable
+  window. Starting with 0.10.0, turn off **Keep dictated text on the clipboard** in Dictation
+  settings to restore the previous clipboard after insertion. The setting is on by default.
+  With it off, click **Copy** in the result window to copy the text. Plain text, formatted text,
+  images, and Finder files were verified on macOS. Reading a Word table can time out. Excel may
+  paste only the calculated value of a formula after clipboard restoration.
 - **History** of all transcriptions (SQLite): review, re-copy, play back the audio, delete
   (one entry or a batch selected with Cmd/Shift), and export the whole history to
   Markdown / CSV / JSON.

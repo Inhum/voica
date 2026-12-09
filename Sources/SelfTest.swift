@@ -1,10 +1,24 @@
 // Самотест без сети и GUI: ./build/Voica.app/Contents/MacOS/Voica --test-all
-// Восстанавливает изменённое состояние (ключ, настройки, тестовую запись).
+// Использует отдельный профиль с тестовыми настройками, ключом и историей.
 
-import Foundation
+import AppKit
 
 enum SelfTest {
     static func run() -> Bool {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voica-selftest-\(UUID().uuidString)", isDirectory: true)
+        let suite = "com.ushakov.voica.selftest.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            print("  ✗ could not open self-test settings")
+            return false
+        }
+        Store.selfTestDirectory = directory
+        Prefs.selfTestDefaults = defaults
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
         var passed = 0, failed = 0
         func check(_ name: String, _ cond: Bool) {
             if cond { passed += 1; print("  ✓ \(name)") }
@@ -13,12 +27,10 @@ enum SelfTest {
 
         print("Voica self-test")
 
-        // KeyStore — с восстановлением исходного ключа
-        let savedKey = KeyStore.load()
+        // KeyStore — тестовая запись в отдельном профиле.
         KeyStore.save("voica-selftest")
         check("keystore save/load", KeyStore.load() == "voica-selftest")
-        if let s = savedKey { KeyStore.save(s) } else { KeyStore.delete() }
-        check("keystore restored", KeyStore.load() == savedKey)
+        check("keystore delete", KeyStore.delete() && KeyStore.load() == nil)
 
         // Store — вставка и удаление тестовой записи (история не меняется)
         let before = Store.shared.all().count
@@ -130,17 +142,82 @@ enum SelfTest {
         check("prefs outputMode round-trip", Prefs.outputMode == "window")
         Prefs.outputMode = savedOutput
 
+        check("prefs absent clipboard setting defaults on", Prefs.keepTextInClipboard)
+        Prefs.keepTextInClipboard = false
+        check("prefs clipboard setting round-trip", !Prefs.keepTextInClipboard)
+        Prefs.reset()
+        check("prefs reset restores clipboard default", Prefs.keepTextInClipboard)
+
+        let textType = "public.utf8-plain-text"
+        let rtfType = "public.rtf"
+        let fileType = "public.file-url"
+        let marker = ClipboardSnapshot.concealedType
+        let plain = Data("plain".utf8)
+        let rich = Data("rich".utf8)
+        let file = Data("file:///tmp/fixture.txt".utf8)
+        let captured = ClipboardSnapshot.capture(types: [[textType, rtfType, marker], [fileType]]) { _, type in
+            [textType: plain, rtfType: rich, fileType: file][type]
+        }
+        let original = ClipboardSnapshot(items: [
+            [.init(type: textType, data: plain), .init(type: rtfType, data: rich), .init(type: marker, data: Data())],
+            [.init(type: fileType, data: file)],
+        ])
+        check("clipboard snapshot keeps item order, formats, bytes and payloadless marker", captured.snapshot == original)
+        let transientType = ClipboardSnapshot.transientType
+        let withMarkerData = ClipboardSnapshot.capture(types: [[transientType]]) { _, _ in plain }
+        check("clipboard preserves existing marker payload", withMarkerData.snapshot?.items.first?.first?.data == plain)
+        let temporary = ClipboardSnapshot.text("text", transient: true)
+        let permanent = ClipboardSnapshot.text("text", transient: false)
+        check("only temporary dictation is marked transient",
+              temporary.items[0].map(\.type) == [textType, transientType] && permanent.items[0].map(\.type) == [textType])
+        let empty = ClipboardSnapshot.capture(types: []) { _, _ in nil }
+        check("clipboard snapshots an empty board", empty.snapshot == ClipboardSnapshot(items: []))
+        let emptyFormat = ClipboardSnapshot.capture(types: [[rtfType]]) { _, _ in Data() }
+        check("clipboard preserves an explicitly empty format", emptyFormat.snapshot?.items.first?.first?.data == Data())
+        let missing = ClipboardSnapshot.capture(types: [[textType, rtfType]]) { _, type in
+            type == textType ? plain : nil
+        }
+        check("clipboard discards partial snapshot", missing.snapshot == nil && missing.failedType == rtfType)
+        var readPromise = false
+        let promise = ClipboardSnapshot.capture(types: [["com.apple.pasteboard.promised-file-url"]]) { _, _ in
+            readPromise = true
+            return nil
+        }
+        check("clipboard declines file promises before reading", promise.problem == .filePromise && !readPromise)
+        check("clipboard snapshot limit is 64 MiB", ClipboardSnapshot.maxBytes == 67_108_864)
+        let atLimit = ClipboardSnapshot.capture(types: [[textType, rtfType]], maxBytes: 10) { _, _ in plain }
+        let overLimit = ClipboardSnapshot.capture(types: [[textType], [rtfType]], maxBytes: 9) { _, _ in plain }
+        check("clipboard limit covers the sum of all items and formats",
+              atLimit.snapshot != nil && overLimit.snapshot == nil && overLimit.problem == .tooLarge)
+
+        var loan = ClipboardLoan()
+        let first = loan.replace(with: original, changeCount: 41)
+        let reused = loan.snapshot(at: 41)
+        check("next dictation inherits original clipboard", reused == original)
+        if let reused {
+            let second = loan.replace(with: reused, changeCount: 42)
+            check("first timer cannot affect a second loan", loan.takeForRestore(id: first, changeCount: 42) == nil)
+            check("second timer restores original clipboard", loan.takeForRestore(id: second, changeCount: 42) == original)
+            check("clipboard loan is consumed once", loan.takeForRestore(id: second, changeCount: 42) == nil)
+        }
+        let third = loan.replace(with: original, changeCount: 43)
+        check("newer copy wins before restore", loan.takeForRestore(id: third, changeCount: 44) == nil)
+        check("cancelled clipboard loan releases its snapshot", loan.snapshot(at: 43) == nil)
+        check("clipboard uses 500 ms for local targets", ClipboardLoan.restoreDelay(for: "com.apple.TextEdit") == .milliseconds(500))
+        check("clipboard uses 5 s for remote targets", ClipboardLoan.restoreDelay(for: "com.microsoft.rdc.macos") == .seconds(5))
+        for (scenario, passed) in clipboardRaceChecks() { check(scenario, passed) }
+
         // Плашка записи и двойной тап — обе ВКЛючены по умолчанию (защита от случайного старта
         // и заметный индикатор), поэтому дефолт проверяем явно: тихая смена сломала бы UX.
         let savedHUD = Prefs.recordingHUD
-        UserDefaults.standard.removeObject(forKey: "recordingHUD")
+        defaults.removeObject(forKey: "recordingHUD")
         check("prefs recordingHUD defaults on", Prefs.recordingHUD)
         Prefs.recordingHUD = false
         check("prefs recordingHUD round-trip", !Prefs.recordingHUD)
         Prefs.recordingHUD = savedHUD
 
         let savedTap = Prefs.toggleDoubleTap
-        UserDefaults.standard.removeObject(forKey: "toggleDoubleTap")
+        defaults.removeObject(forKey: "toggleDoubleTap")
         check("prefs toggleDoubleTap defaults on", Prefs.toggleDoubleTap)
         Prefs.toggleDoubleTap = false
         check("prefs toggleDoubleTap round-trip", !Prefs.toggleDoubleTap)
@@ -248,17 +325,12 @@ enum SelfTest {
         }
 
         // Локальный движок e2e (только если модель и эталон есть на машине).
-        // Эталон живёт в репозитории — тест идёт на любой машине, а не только там, где
-        // когда-то поднимали python-окружение. Старый путь в кэше оставлен фолбэком.
+        // Берём эталон из репозитория. Модель можно явно передать через VOICA_GIGAAM.
         let repoRef = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("testdata/gigaam-e2e")
-        let cacheRef = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".cache/gigaam/dev-ref")
-        let devRef = FileManager.default.fileExists(
-            atPath: repoRef.appendingPathComponent("seg600.wav").path) ? repoRef : cacheRef
-        let refWav = devRef.appendingPathComponent("seg600.wav")
+        let refWav = repoRef.appendingPathComponent("seg600.wav")
         if LocalSTT.isModelAvailable, FileManager.default.fileExists(atPath: refWav.path),
-           let expected = try? String(contentsOf: devRef.appendingPathComponent("seg600-text.txt"),
+           let expected = try? String(contentsOf: repoRef.appendingPathComponent("seg600-text.txt"),
                                       encoding: .utf8) {
             do {
                 let sig = try LocalSTT.loadWav16k(refWav)
@@ -276,7 +348,7 @@ enum SelfTest {
                 print("    ошибка: \(error.localizedDescription)")
             }
         } else {
-            print("  · local e2e: модель/dev-ref не найдены — пропуск")
+            print("  · local e2e: модель/эталон не найдены — пропуск")
         }
 
         // Hotkey — сопоставление клавиш с флагами
@@ -290,19 +362,19 @@ enum SelfTest {
         check("groq endpoint", GroqClient.endpoint.host == "api.groq.com")
 
         // Выбор STT-модели и языка (облако): дефолты, round-trip, отбраковка мусора
-        let savedSTT = UserDefaults.standard.string(forKey: "sttModel")
-        let savedLang = UserDefaults.standard.string(forKey: "sttLanguage")
-        UserDefaults.standard.removeObject(forKey: "sttModel")
+        let savedSTT = defaults.string(forKey: "sttModel")
+        let savedLang = defaults.string(forKey: "sttLanguage")
+        defaults.removeObject(forKey: "sttModel")
         check("sttModel default turbo", Prefs.sttModel == "whisper-large-v3-turbo")
         Prefs.sttModel = "whisper-large-v3"
         check("sttModel round-trip", Prefs.sttModel == "whisper-large-v3")
         Prefs.sttModel = "bogus-model"
         check("sttModel rejects unknown", Prefs.sttModel == "whisper-large-v3-turbo")
-        check("sttLanguage default auto", (UserDefaults.standard.string(forKey: "sttLanguage") ?? "auto") == "auto" && Prefs.sttLanguage == "auto")
+        check("sttLanguage default auto", (defaults.string(forKey: "sttLanguage") ?? "auto") == "auto" && Prefs.sttLanguage == "auto")
         Prefs.sttLanguage = "ru"
         check("sttLanguage round-trip", Prefs.sttLanguage == "ru")
-        if let savedSTT { Prefs.sttModel = savedSTT } else { UserDefaults.standard.removeObject(forKey: "sttModel") }
-        if let savedLang { Prefs.sttLanguage = savedLang } else { UserDefaults.standard.removeObject(forKey: "sttLanguage") }
+        if let savedSTT { Prefs.sttModel = savedSTT } else { defaults.removeObject(forKey: "sttModel") }
+        if let savedLang { Prefs.sttLanguage = savedLang } else { defaults.removeObject(forKey: "sttLanguage") }
 
         // Словарь терминов — подготовка prompt
         check("prompt empty → nil", GroqClient.promptField(from: "   \n ") == nil)
@@ -628,8 +700,8 @@ enum SelfTest {
         check("once completion fires once", delivered == ["first"])
 
         // Пометки 403 живут при своём ключе: у другой организации свои разрешения.
-        let savedBlocked = UserDefaults.standard.stringArray(forKey: "blockedChatModels")
-        let savedBlockedKey = UserDefaults.standard.string(forKey: "blockedChatModelsKey")
+        let savedBlocked = defaults.stringArray(forKey: "blockedChatModels")
+        let savedBlockedKey = defaults.string(forKey: "blockedChatModelsKey")
         Prefs.clearBlockedChatModels()
         Prefs.markChatModelBlocked("openai/gpt-oss-120b", fingerprint: "aaa")
         check("blocked mark round-trip",
@@ -642,17 +714,17 @@ enum SelfTest {
         Prefs.markChatModelBlocked("openai/gpt-oss-120b", fingerprint: "")
         check("no key → no marks", Prefs.blockedChatModels(fingerprint: "").isEmpty)
         Prefs.clearBlockedChatModels()
-        if let savedBlocked { UserDefaults.standard.set(savedBlocked, forKey: "blockedChatModels") }
-        if let savedBlockedKey { UserDefaults.standard.set(savedBlockedKey, forKey: "blockedChatModelsKey") }
+        if let savedBlocked { defaults.set(savedBlocked, forKey: "blockedChatModels") }
+        if let savedBlockedKey { defaults.set(savedBlockedKey, forKey: "blockedChatModelsKey") }
 
-        let savedModel = UserDefaults.standard.string(forKey: "chatModel")
-        let savedResolved = UserDefaults.standard.string(forKey: "resolvedChatModel")
+        let savedModel = defaults.string(forKey: "chatModel")
+        let savedResolved = defaults.string(forKey: "resolvedChatModel")
         Prefs.chatModel = "auto"
         check("chatModel default auto", Prefs.chatModel == "auto")
         // Кэш резолва надо сбросить явно, иначе тест читает реальное состояние машины:
         // после ручного выбора модели в настройках там лежит она, а не сид, и проверка
         // падает на ровном месте. На CI настройки чистые, поэтому это не ловилось.
-        UserDefaults.standard.removeObject(forKey: "resolvedChatModel")
+        defaults.removeObject(forKey: "resolvedChatModel")
         check("activeChatModel default seed",
               GroqClient.activeChatModel == GroqClient.defaultChatModel)
         Prefs.chatModel = "qwen/qwen3-32b"   // снятая с раздачи → миграция на auto
@@ -666,8 +738,8 @@ enum SelfTest {
         Prefs.chatModel = "llama-3.1-8b-instant"
         check("manual chatModel round-trip", Prefs.chatModel == "llama-3.1-8b-instant")
         check("activeChatModel honors manual", GroqClient.activeChatModel == "llama-3.1-8b-instant")
-        if let savedModel { Prefs.chatModel = savedModel } else { UserDefaults.standard.removeObject(forKey: "chatModel") }
-        if let savedResolved { Prefs.resolvedChatModel = savedResolved } else { UserDefaults.standard.removeObject(forKey: "resolvedChatModel") }
+        if let savedModel { Prefs.chatModel = savedModel } else { defaults.removeObject(forKey: "chatModel") }
+        if let savedResolved { Prefs.resolvedChatModel = savedResolved } else { defaults.removeObject(forKey: "resolvedChatModel") }
 
         let savedPP = Prefs.llmPostProcess
         Prefs.llmPostProcess = true
@@ -682,10 +754,10 @@ enum SelfTest {
         // снять галочку, и тест начинал проверять его настройку вместо умолчания. Так и вышло —
         // упал на живой машине после ручной проверки прокси.
         do {
-            let saved = UserDefaults.standard.object(forKey: "useSystemProxy")
-            UserDefaults.standard.removeObject(forKey: "useSystemProxy")
+            let saved = defaults.object(forKey: "useSystemProxy")
+            defaults.removeObject(forKey: "useSystemProxy")
             check("prefs useSystemProxy defaults to on", Prefs.useSystemProxy)
-            if let saved { UserDefaults.standard.set(saved, forKey: "useSystemProxy") }
+            if let saved { defaults.set(saved, forKey: "useSystemProxy") }
         }
         do {
             let saved = Prefs.useSystemProxy
@@ -713,7 +785,7 @@ enum SelfTest {
         check("proxy message names the proxy and is localised",
               !HTTP.proxyFailureMessage(for: GroqClient.endpoint).hasPrefix("err."))
 
-        check("prefs sttEngine default", UserDefaults.standard.string(forKey: "sttEngine") != nil
+        check("prefs sttEngine default", defaults.string(forKey: "sttEngine") != nil
               || Prefs.sttEngine == "cloud")
         Prefs.sttEngine = "local"
         check("prefs sttEngine round-trip", Prefs.sttEngine == "local")
@@ -760,5 +832,276 @@ enum SelfTest {
 
         print("Итог: \(passed) passed, \(failed) failed")
         return failed == 0
+    }
+}
+
+private final class ClipboardTestClock {
+    private struct Task {
+        let at: Int
+        let work: DispatchWorkItem
+    }
+
+    private var tasks: [Task] = []
+    private(set) var now = 0
+
+    func schedule(_ delay: DispatchTimeInterval, _ work: DispatchWorkItem) {
+        let milliseconds: Int
+        switch delay {
+        case .milliseconds(let value): milliseconds = value
+        case .seconds(let value): milliseconds = 1_000 * value
+        default: preconditionFailure("Unexpected clipboard delay: \(delay)")
+        }
+        tasks.append(Task(at: now + milliseconds, work: work))
+    }
+
+    func advance(to time: Int) {
+        precondition(time >= now)
+        while let next = tasks.indices.min(by: { tasks[$0].at < tasks[$1].at }),
+              tasks[next].at <= time {
+            let task = tasks.remove(at: next)
+            now = task.at
+            if !task.work.isCancelled { task.work.perform() }
+        }
+        now = time
+    }
+}
+
+private final class ClipboardTestBoard: ClipboardBoard {
+    private(set) var changeCount = 1
+    private(set) var text: String? = "A"
+    var afterPublish: (() -> Void)?
+
+    func copy(_ text: String) {
+        _ = clearContents()
+        self.text = text
+    }
+
+    func clearContents() -> Int {
+        changeCount += 1
+        text = nil
+        return changeCount
+    }
+
+    func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool {
+        text = (objects.first as? NSPasteboardItem)?.string(forType: .string)
+        let callback = afterPublish
+        afterPublish = nil
+        callback?()
+        return true
+    }
+}
+
+private final class ClipboardTestDriver {
+    let board: any ClipboardBoard
+    let clock = ClipboardTestClock()
+    let readText: () -> String?
+    var target = AutoInsert.Target(pid: 100, bundleIdentifier: "com.apple.TextEdit")
+    var readDelay: Int?
+    var captureOverride: ((Int, @escaping (ClipboardCapture) -> Void) -> Void)?
+    private(set) var sent: [Int] = []
+    private(set) var received: [String] = []
+
+    init(board: any ClipboardBoard, readText: @escaping () -> String?) {
+        self.board = board
+        self.readText = readText
+    }
+
+    private lazy var insert = AutoInsert(environment: .init(
+        board: { [unowned self] in board },
+        capture: { [unowned self] count, completion in
+            if let captureOverride {
+                captureOverride(count, completion)
+            } else {
+                let snapshot = readText().map { ClipboardSnapshot.text($0, transient: false) }
+                completion(ClipboardCapture(snapshot: snapshot))
+            }
+        },
+        schedule: { [unowned self] in clock.schedule($0, $1) },
+        foreground: { [unowned self] in target },
+        sendPaste: { [unowned self] in
+            sent.append(clock.now)
+            if let readDelay {
+                clock.schedule(.milliseconds(readDelay), DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    received.append(readText() ?? "<empty>")
+                })
+            }
+        }
+    ))
+
+    func dictate(_ text: String) {
+        insert.insert(text, keepInClipboard: false) { _ in }
+    }
+}
+
+private final class NamedClipboardTestBoard: ClipboardBoard {
+    let board: NSPasteboard
+    private(set) var clearedCount: Int?
+    private(set) var publishedCount: Int?
+    var afterPublish: (() -> Void)?
+
+    init(_ board: NSPasteboard) { self.board = board }
+
+    var changeCount: Int { board.changeCount }
+
+    func clearContents() -> Int {
+        let count = board.clearContents()
+        if clearedCount == nil { clearedCount = count }
+        return count
+    }
+
+    func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool {
+        guard board.writeObjects(objects) else { return false }
+        if publishedCount == nil { publishedCount = board.changeCount }
+        let callback = afterPublish
+        afterPublish = nil
+        callback?()
+        return true
+    }
+}
+
+extension SelfTest {
+    private static func clipboardRaceChecks() -> [(String, Bool)] {
+        var checks: [(String, Bool)] = []
+        let conflicts: [(String, ClipboardCapture)] = [
+            ("worker saw the new generation", ClipboardCapture(problem: .changed)),
+            ("worker timed out", ClipboardCapture(problem: .readTimeout)),
+            ("worker returned a stale snapshot", ClipboardCapture(snapshot: .text("A", transient: false))),
+        ]
+        for (caseName, result) in conflicts {
+            let board = ClipboardTestBoard()
+            let driver = ClipboardTestDriver(board: board, readText: { board.text })
+            var finishCapture: ((ClipboardCapture) -> Void)?
+            driver.captureOverride = { _, completion in finishCapture = completion }
+            driver.dictate("dictation")
+            driver.clock.advance(to: 50)
+            let captureStarted = finishCapture != nil
+            board.copy("B")
+            finishCapture?(result)
+            finishCapture = nil
+            driver.clock.advance(to: 1_200)
+            checks.append(("P1-1 preserves B when \(caseName)", captureStarted && board.text == "B" && driver.sent.isEmpty))
+        }
+
+        do {
+            let board = ClipboardTestBoard()
+            let driver = ClipboardTestDriver(board: board, readText: { board.text })
+            board.afterPublish = { [unowned board] in board.copy("B") }
+            driver.dictate("dictation")
+            driver.clock.advance(to: 1_200)
+            checks.append(("P1-2 preserves B written before publication is confirmed",
+                           board.text == "B" && driver.sent.isEmpty))
+        }
+
+        for (window, readDelay, bundle) in [
+            (500, 300, "com.apple.TextEdit"), (5_000, 1_000, "com.microsoft.rdc.macos"),
+        ] {
+            let board = ClipboardTestBoard()
+            let driver = ClipboardTestDriver(board: board, readText: { board.text })
+            driver.target = .init(pid: 100, bundleIdentifier: bundle)
+            driver.readDelay = readDelay
+            driver.dictate("первая")
+            driver.clock.advance(to: 50)
+            guard let firstPaste = driver.sent.first else {
+                checks.append(("P1-3 first paste was sent (\(window) ms)", false))
+                continue
+            }
+            driver.clock.advance(to: firstPaste + 10)
+            driver.dictate("вторая")
+            driver.clock.advance(to: firstPaste + window - 1)
+            checks.append(("P1-3 first text still on clipboard at \(window - 1) ms after first paste",
+                           board.text == "первая" && driver.sent == [firstPaste]))
+            driver.clock.advance(to: firstPaste + 2 * window + 200)
+            print("  · P1-3 \(window) ms, recipient read: \(driver.received)")
+            checks.append(("P1-3 recipient reads both different texts in order (\(window) ms)",
+                           driver.received == ["первая", "вторая"]))
+            checks.append(("P1-3 original clipboard restored after both pastes (\(window) ms)", board.text == "A"))
+        }
+
+        do {
+            let board = ClipboardTestBoard()
+            let driver = ClipboardTestDriver(board: board, readText: { board.text })
+            driver.readDelay = 300
+            driver.dictate("первая")
+            driver.clock.advance(to: 60)
+            driver.dictate("вторая")
+            driver.clock.advance(to: 400) // Получатель уже прочитал первую вставку.
+            board.copy("B")
+            driver.clock.advance(to: 1_200)
+            print("  · P1-3 newer copy, recipient read: \(driver.received)")
+            checks.append(("P1-3 copy B between deliveries survives both pastes",
+                           driver.received == ["первая", "вторая"] && board.text == "B"))
+        }
+
+        do {
+            let board = ClipboardTestBoard()
+            let driver = ClipboardTestDriver(board: board, readText: { board.text })
+            driver.dictate("первая")
+            driver.clock.advance(to: 60)
+            driver.dictate("вторая")
+            driver.clock.advance(to: 61)
+            driver.target = .init(pid: 200, bundleIdentifier: "com.apple.finder")
+            driver.clock.advance(to: 1_200)
+            checks.append(("P1-3 queued phrase is skipped when the foreground PID changes",
+                           driver.sent.count == 1 && board.text == "A"))
+        }
+        return checks
+    }
+
+    static let namedCopyFlag = "--write-clipboard-fixture-b"
+    private static let namedBoardPrefix = "com.ushakov.voica.clipboard-fixture."
+
+    static func runNamedClipboardRace() -> Bool {
+        let name = namedBoardPrefix + UUID().uuidString
+        let board = NSPasteboard(name: .init(name))
+        defer { board.releaseGlobally() }
+
+        guard case .written(let original) = ClipboardSnapshot.text("A", transient: false).write(to: board),
+              let executable = Bundle.main.executableURL else {
+            print("P1-2 named board: setup failed")
+            return false
+        }
+        let wrapped = NamedClipboardTestBoard(board)
+        let driver = ClipboardTestDriver(board: wrapped, readText: { board.string(forType: .string) })
+        var copyCount: Int?
+        wrapped.afterPublish = {
+            let writer = Process()
+            writer.executableURL = executable
+            writer.arguments = [namedCopyFlag, name]
+            do {
+                try writer.run()
+            } catch {
+                return
+            }
+            let deadline = Date(timeIntervalSinceNow: 3)
+            while writer.isRunning, Date() < deadline {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            if writer.isRunning {
+                writer.terminate()
+            } else if writer.terminationStatus == 0, board.string(forType: .string) == "B" {
+                copyCount = board.changeCount
+            }
+        }
+
+        driver.dictate("dictation")
+        driver.clock.advance(to: 1_200)
+        guard let cleared = wrapped.clearedCount, let published = wrapped.publishedCount, let copyCount else {
+            print("P1-2 named board: publication or external copy failed")
+            return false
+        }
+        let final = board.string(forType: .string)
+        print("P1-2 named board: A=\(original), clearContents=\(cleared), own writeObjects=\(published), external B=\(copyCount)")
+        print("P1-2 after timers: text=\(final ?? "<empty>"), changeCount=\(board.changeCount), pastes=\(driver.sent.count)")
+        return cleared != original && published == cleared && copyCount != published
+            && final == "B" && board.changeCount == copyCount && driver.sent.isEmpty
+    }
+
+    static func writeNamedClipboardFixture(_ name: String) -> Int32 {
+        guard name.hasPrefix(namedBoardPrefix),
+              UUID(uuidString: String(name.dropFirst(namedBoardPrefix.count))) != nil else { return 2 }
+        let board = NSPasteboard(name: .init(name))
+        if case .written = ClipboardSnapshot.text("B", transient: false).write(to: board) { return 0 }
+        return 1
     }
 }
