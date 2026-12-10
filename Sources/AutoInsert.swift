@@ -120,7 +120,10 @@ final class AutoInsert {
             skip(request, because: .targetChanged)
             return
         }
-        let write = ClipboardSnapshot.text(request.text, transient: snapshot != nil).write(to: board, expecting: expected)
+        let temporary = snapshot != nil
+        let options: NSPasteboard.ContentsOptions = temporary ? .currentHostOnly : []
+        let write = ClipboardSnapshot.text(request.text, transient: temporary)
+            .write(to: board, expecting: expected, options: options)
         switch write {
         case .changed:
             skip(request, because: .clipboardChanged)

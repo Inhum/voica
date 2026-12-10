@@ -4,7 +4,7 @@ import Darwin
 
 protocol ClipboardBoard: AnyObject {
     var changeCount: Int { get }
-    func clearContents() -> Int
+    func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int
     func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool
 }
 
@@ -75,7 +75,8 @@ struct ClipboardSnapshot: Codable, Equatable {
         return capture
     }
 
-    func write(to board: any ClipboardBoard, expecting changeCount: Int? = nil) -> ClipboardWrite {
+    func write(to board: any ClipboardBoard, expecting changeCount: Int? = nil,
+               options: NSPasteboard.ContentsOptions = []) -> ClipboardWrite {
         var prepared: [NSPasteboardItem] = []
         for formats in items {
             let item = NSPasteboardItem()
@@ -84,12 +85,12 @@ struct ClipboardSnapshot: Codable, Equatable {
             }
             prepared.append(item)
         }
-        // Проверяем непосредственно перед clearContents, уже после подготовки объектов.
+        // Проверяем непосредственно перед очисткой буфера, уже после подготовки объектов.
         if let changeCount, board.changeCount != changeCount { return .changed }
-        let cleared = board.clearContents()
+        let cleared = board.prepareForNewContents(with: options)
         guard board.changeCount == cleared else { return .changed }
         let success = prepared.isEmpty || board.writeObjects(prepared)
-        // Только clearContents вернул поколение, с которым мы получили владение. После
+        // prepareForNewContents вернул поколение, с которым мы получили владение. После
         // writeObjects счётчик может уже принадлежать другой копии и годится лишь для сверки.
         guard board.changeCount == cleared else { return .changed }
         return success ? .written(cleared) : .failed(cleared)

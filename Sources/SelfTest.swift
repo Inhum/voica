@@ -869,16 +869,18 @@ private final class ClipboardTestClock {
 private final class ClipboardTestBoard: ClipboardBoard {
     private(set) var changeCount = 1
     private(set) var text: String? = "A"
+    private(set) var contentsOptions: NSPasteboard.ContentsOptions = []
     var afterPublish: (() -> Void)?
 
     func copy(_ text: String) {
-        _ = clearContents()
+        _ = prepareForNewContents(with: [])
         self.text = text
     }
 
-    func clearContents() -> Int {
+    func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int {
         changeCount += 1
         text = nil
+        contentsOptions = options
         return changeCount
     }
 
@@ -929,8 +931,8 @@ private final class ClipboardTestDriver {
         }
     ))
 
-    func dictate(_ text: String) {
-        insert.insert(text, keepInClipboard: false) { _ in }
+    func dictate(_ text: String, keepInClipboard: Bool = false) {
+        insert.insert(text, keepInClipboard: keepInClipboard) { _ in }
     }
 }
 
@@ -944,8 +946,8 @@ private final class NamedClipboardTestBoard: ClipboardBoard {
 
     var changeCount: Int { board.changeCount }
 
-    func clearContents() -> Int {
-        let count = board.clearContents()
+    func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int {
+        let count = board.prepareForNewContents(with: options)
         if clearedCount == nil { clearedCount = count }
         return count
     }
@@ -963,6 +965,29 @@ private final class NamedClipboardTestBoard: ClipboardBoard {
 extension SelfTest {
     private static func clipboardRaceChecks() -> [(String, Bool)] {
         var checks: [(String, Bool)] = []
+
+        do {
+            let board = ClipboardTestBoard()
+            let driver = ClipboardTestDriver(board: board, readText: { board.text })
+            driver.dictate("dictation")
+            driver.clock.advance(to: 50)
+            checks.append(("temporary dictation uses currentHostOnly",
+                           board.text == "dictation" && board.contentsOptions == .currentHostOnly && driver.sent == [50]))
+            driver.clock.advance(to: 550)
+            checks.append(("restoring the snapshot clears currentHostOnly",
+                           board.text == "A" && board.contentsOptions.isEmpty))
+        }
+
+        for (keepInClipboard, label) in [(true, "kept dictation"), (false, "capture fallback")] {
+            let board = ClipboardTestBoard()
+            let driver = ClipboardTestDriver(board: board, readText: { board.text })
+            driver.captureOverride = { _, complete in complete(ClipboardCapture(problem: .readTimeout)) }
+            driver.dictate("dictation", keepInClipboard: keepInClipboard)
+            driver.clock.advance(to: 550)
+            checks.append(("\(label) uses ordinary clipboard options",
+                           board.text == "dictation" && board.contentsOptions.isEmpty && driver.sent == [50]))
+        }
+
         let conflicts: [(String, ClipboardCapture)] = [
             ("worker saw the new generation", ClipboardCapture(problem: .changed)),
             ("worker timed out", ClipboardCapture(problem: .readTimeout)),
@@ -1091,7 +1116,7 @@ extension SelfTest {
             return false
         }
         let final = board.string(forType: .string)
-        print("P1-2 named board: A=\(original), clearContents=\(cleared), own writeObjects=\(published), external B=\(copyCount)")
+        print("P1-2 named board: A=\(original), prepareForNewContents=\(cleared), own writeObjects=\(published), external B=\(copyCount)")
         print("P1-2 after timers: text=\(final ?? "<empty>"), changeCount=\(board.changeCount), pastes=\(driver.sent.count)")
         return cleared != original && published == cleared && copyCount != published
             && final == "B" && board.changeCount == copyCount && driver.sent.isEmpty
