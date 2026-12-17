@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
-## [0.10.0] — 2026-12-09 — Restore the clipboard after dictation
+## [0.10.0] — 2026-12-17 — Restore the clipboard after dictation
 
 ### Added
 - **Restore the previous clipboard after dictation.** Turn off “Keep dictated text on the
